@@ -45,6 +45,38 @@ Brainstorm.SearchPackList = {
 	["Jumbo Spectral"] = {"p_spectral_jumbo_1"},
 	["Mega Spectral"] = {"p_spectral_mega_1"},
 }
+
+-- Voucher search list: maps display label -> internal key ("" means none)
+Brainstorm.SearchVoucherList = {
+	["None"] = "",
+	["Overstock"] = "v_overstock_norm",
+	["Clearance Sale"] = "v_clearance_sale",
+	["Hone"] = "v_hone",
+	["Reroll Surplus"] = "v_reroll_surplus",
+	["Crystal Ball"] = "v_crystal_ball",
+	["Telescope"] = "v_telescope",
+	["Grabber"] = "v_grabber",
+	["Wasteful"] = "v_wasteful",
+	["Tarot Merchant"] = "v_tarot_merchant",
+	["Planet Merchant"] = "v_planet_merchant",
+	["Seed Money"] = "v_seed_money",
+	["Blank"] = "v_blank",
+	["Magic Trick"] = "v_magic_trick",
+	["Hieroglyph"] = "v_hieroglyph",
+	["Director's Cut"] = "v_directors_cut",
+	["Paint Brush"] = "v_paint_brush",
+}
+
+-- Legendary joker search list: maps display label -> internal key ("" = none)
+Brainstorm.SearchLegendaryList = {
+	["None"] = "",
+	["Caino"] = "j_caino",
+	["Triboulet"] = "j_triboulet",
+	["Yorick"] = "j_yorick",
+	["Chicot"] = "j_chicot",
+	["Perkeo"] = "j_perkeo",
+}
+
 Brainstorm.seedsPerFrame = {
     ["500"] = 500,
     ["750"] = 750,
@@ -53,8 +85,9 @@ Brainstorm.seedsPerFrame = {
 
 local searchTagKeys = {"None", "Charm Tag", "Double Tag", "Uncommon Tag", "Rare Tag", "Holographic Tag", "Foil Tag", "Polychrome Tag", "Investment Tag", "Voucher Tag", "Boss Tag", "Juggle Tag", "Coupon Tag", "Economy Tag", "Skip Tag", "D6 Tag"}
 local searchPackKeys = {"None", "Arcana", "Celestial", "Standard", "Buffoon", "Spectral", "Normal Arcana", "Jumbo Arcana", "Mega Arcana", "Normal Celestial", "Jumbo Celestial", "Mega Celestial", "Normal Standard", "Jumbo Standard", "Mega Standard", "Normal Buffoon", "Jumbo Buffoon", "Mega Buffoon", "Normal Spectral", "Jumbo Spectral", "Mega Spectral"}
+local searchVoucherKeys = {"None", "Overstock", "Clearance Sale", "Hone", "Reroll Surplus", "Crystal Ball", "Telescope", "Grabber", "Wasteful", "Tarot Merchant", "Planet Merchant", "Seed Money", "Blank", "Magic Trick", "Hieroglyph", "Director's Cut", "Paint Brush"}
+local searchLegendaryKeys = {"None", "Caino", "Triboulet", "Yorick", "Chicot", "Perkeo"}
 local seedsPerFrame = {"500", "750", "1000"}
--- print(Brainstorm.FUNCS.inspect(searchTagKeys))
 
 Brainstorm.G_FUNCS_options_ref = G.FUNCS.options
 G.FUNCS.options = function(e)
@@ -106,6 +139,30 @@ function create_tabs(args)
 							options = {0,1,2},
 							opt_callback = "change_search_soul_count",
 							current_option = Brainstorm.SETTINGS.autoreroll.searchForSoul + 1 or 1,
+						}),
+						create_option_cycle({
+							label = "AutoReroll Search Voucher (Ante 1)",
+							scale = 0.8,
+							w = 4,
+							options = searchVoucherKeys,
+							opt_callback = "change_search_voucher",
+							current_option = Brainstorm.SETTINGS.autoreroll.searchVoucherID or 1,
+						}),
+						create_option_cycle({
+							label = "AutoReroll Search Legendary",
+							scale = 0.8,
+							w = 4,
+							options = searchLegendaryKeys,
+							opt_callback = "change_search_legendary",
+							current_option = Brainstorm.SETTINGS.autoreroll.searchLegendaryID or 1,
+						}),
+						create_toggle({
+							label = "Instant Observatory (Telescope A1 + Observatory A2)",
+							ref_table = Brainstorm.SETTINGS.autoreroll,
+							ref_value = "instObservatory",
+							callback = function(_set_toggle)
+								nativefs.write(lovely.mod_dir .. "/Brainstorm/settings.lua", STR_PACK(Brainstorm.SETTINGS))
+							end,
 						}),
                         create_option_cycle({
 							label = "Rerolls per Frame",

@@ -26,6 +26,19 @@ G.FUNCS.change_seeds_per_frame = function(x)
 	nativefs.write(lovely.mod_dir .. "/Brainstorm/settings.lua", STR_PACK(Brainstorm.SETTINGS))
 end
 
+G.FUNCS.change_search_voucher = function(x)
+	Brainstorm.SETTINGS.autoreroll.searchVoucherID = x.to_key
+	Brainstorm.SETTINGS.autoreroll.searchVoucher = Brainstorm.SearchVoucherList[x.to_val]
+	nativefs.write(lovely.mod_dir .. "/Brainstorm/settings.lua", STR_PACK(Brainstorm.SETTINGS))
+end
+
+G.FUNCS.change_search_legendary = function(x)
+	Brainstorm.SETTINGS.autoreroll.searchLegendaryID = x.to_key
+	Brainstorm.SETTINGS.autoreroll.searchLegendary = Brainstorm.SearchLegendaryList[x.to_val]
+	nativefs.write(lovely.mod_dir .. "/Brainstorm/settings.lua", STR_PACK(Brainstorm.SETTINGS))
+end
+
+
 Brainstorm.AUTOREROLL.autoRerollActive = false
 Brainstorm.AUTOREROLL.rerollInterval = 0.01 -- Time interval between rerolls (in seconds)
 Brainstorm.AUTOREROLL.rerollTimer = 0
@@ -50,6 +63,78 @@ function FastReroll()
 	G:start_run({ stake = _stake, seed = _seed, challenge = _challenge })
 end
 
+-- Build the voucher pool for prediction, given a set of already-used voucher keys.
+-- Mirrors get_current_pool('Voucher') logic: vouchers with unmet requires are excluded.
+function Brainstorm.build_voucher_pool(used_vouchers)
+	used_vouchers = used_vouchers or {}
+	local pool = {}
+	for k, v in ipairs(G.P_CENTER_POOLS['Voucher']) do
+		local add = false
+		if v.set == 'Voucher' and not used_vouchers[v.key] then
+			local include = true
+			if v.requires then
+				for _, req in pairs(v.requires) do
+					if not used_vouchers[req] then
+						include = false
+					end
+				end
+			end
+			if include then add = true end
+		end
+		if add then
+			pool[#pool + 1] = v.key
+		else
+			pool[#pool + 1] = 'UNAVAILABLE'
+		end
+	end
+	return pool
+end
+
+-- Predict which voucher key appears for a given seed and ante (1-indexed).
+-- Simulates the pseudorandom state evolution across antes by advancing the
+-- stateful pseudoseed 'Voucher' key (ante-1) times before sampling.
+-- used_vouchers: table of voucher keys already purchased (affects pool eligibility).
+function Brainstorm.predict_voucher(seed, ante, used_vouchers)
+	ante = ante or 1
+	used_vouchers = used_vouchers or {}
+	-- Simulate pseudorandom state for 'Voucher' up to the target ante.
+	-- Initialize state from seed, then advance (ante - 1) times to reach the right state.
+	local state = pseudohash('Voucher' .. seed)
+	for i = 1, ante - 1 do
+		state = math.abs(tonumber(string.format("%.13f", (2.134453429141 + state * 1.72431234) % 1)))
+	end
+	local hashed = pseudohash(seed)
+	local pseed = (state + hashed) / 2
+
+	local pool = Brainstorm.build_voucher_pool(used_vouchers)
+	local _, key = pseudorandom_element(pool, pseed)
+	local it = 1
+	while pool[key] == 'UNAVAILABLE' do
+		it = it + 1
+		-- resample uses the stateless predict path as before
+		_, key = pseudorandom_element(pool, Brainstorm.pseudoseed('Voucher_resample' .. it, seed))
+	end
+	return pool[key]
+end
+
+-- Build the ante-1 legendary joker pool for prediction.
+-- All 5 legendaries are always available at run start (rarity=4 bypasses unlock check).
+function Brainstorm.build_legendary_pool()
+	local pool = {}
+	for k, v in ipairs(G.P_JOKER_RARITY_POOLS[4]) do
+		pool[#pool + 1] = v.key
+	end
+	return pool
+end
+
+-- Predict which legendary joker appears in the first shop slot for a given seed.
+-- Pool key is 'Joker4' (type 'Joker' + rarity 4, no append for first shop slot).
+function Brainstorm.predict_legendary(seed)
+	local pool = Brainstorm.build_legendary_pool()
+	local _, key = pseudorandom_element(pool, Brainstorm.pseudoseed('Joker4', seed))
+	return pool[key]
+end
+
 function Brainstorm.auto_reroll()
 	local rerollsThisFrame = 0
 	-- This part is meant to mimic how Balatro rerolls for Gold Stake
@@ -68,12 +153,14 @@ function Brainstorm.auto_reroll()
 		Brainstorm.random_state = {
 			hashed_seed = pseudohash(seed_found),
 		}
+		-- Tag search
 		if Brainstorm.SETTINGS.autoreroll.searchTag ~= "" then
 			_tag = pseudorandom_element(G.P_CENTER_POOLS["Tag"], Brainstorm.pseudoseed("Tag1" .. seed_found)).key
 			if _tag ~= Brainstorm.SETTINGS.autoreroll.searchTag then
 				seed_found = nil
 			end
 		end
+		-- Soul search
 		if seed_found and Brainstorm.SETTINGS.autoreroll.searchForSoul then
 			-- Check if arcana pack from skip has The Soul
 			for i = 1, Brainstorm.SETTINGS.autoreroll.searchForSoul do
@@ -89,6 +176,7 @@ function Brainstorm.auto_reroll()
 				end
 			end
 		end
+		-- Pack search
 		if seed_found and Brainstorm.SETTINGS.autoreroll.searchPack and #Brainstorm.SETTINGS.autoreroll.searchPack > 0 then
 		    local cume, it, center = 0, 0, nil
 			for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
@@ -111,21 +199,33 @@ break end
 				seed_found = nil
 			end
 		end
-		--[[
-		Relevant vanilla pack code
-		    local cume, it, center = 0, 0, nil
-			for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
-				if (not _type or _type == v.kind) and not G.GAME.banned_keys[v.key] then cume = cume + (v.weight or 1 ) end
+		-- Voucher search (ante 1)
+		if seed_found and Brainstorm.SETTINGS.autoreroll.searchVoucher ~= "" then
+			local voucher = Brainstorm.predict_voucher(seed_found, 1)
+			if voucher ~= Brainstorm.SETTINGS.autoreroll.searchVoucher then
+				seed_found = nil
 			end
-			local poll = pseudorandom(pseudoseed((_key or 'pack_generic')..G.GAME.round_resets.ante))*cume
-			for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
-				if not G.GAME.banned_keys[v.key] then 
-					if not _type or _type == v.kind then it = it + (v.weight or 1) end
-					if it >= poll and it - (v.weight or 1) <= poll then center = v; break end
+		end
+		-- Legendary joker search (ante 1 first shop slot)
+		if seed_found and Brainstorm.SETTINGS.autoreroll.searchLegendary ~= "" then
+			local legendary = Brainstorm.predict_legendary(seed_found)
+			if legendary ~= Brainstorm.SETTINGS.autoreroll.searchLegendary then
+				seed_found = nil
+			end
+		end
+		-- Instant Observatory: ante-1 voucher is Telescope, ante-2 voucher is Observatory
+		if seed_found and Brainstorm.SETTINGS.autoreroll.instObservatory then
+			local ante1_voucher = Brainstorm.predict_voucher(seed_found, 1)
+			if ante1_voucher ~= 'v_telescope' then
+				seed_found = nil
+			else
+				-- Simulate having bought Telescope, then check ante-2 voucher
+				local ante2_voucher = Brainstorm.predict_voucher(seed_found, 2, {v_telescope = true})
+				if ante2_voucher ~= 'v_observatory' then
+					seed_found = nil
 				end
 			end
-			return center
-		]]
+		end
 	end
 	if seed_found then
 		_stake = G.GAME.stake
@@ -221,7 +321,7 @@ function Brainstorm.attention_text(args)
 
     args.uibox_config = {
       align = args.align or 'cm',
-      offset = args.offset or {x=0,y=0}, 
+      offset = args.offset or {x=0,y=0},
       major = args.cover or args.major or nil,
     }
 
@@ -233,10 +333,10 @@ function Brainstorm.attention_text(args)
       func = function()
           args.AT = UIBox{
             T = {args.pos.x,args.pos.y,0,0},
-            definition = 
+            definition =
               {n=G.UIT.ROOT, config = {align = args.cover_align or 'cm', minw = (args.cover and args.cover.T.w or 0.001) + (args.cover_padding or 0), minh = (args.cover and args.cover.T.h or 0.001) + (args.cover_padding or 0), padding = 0.03, r = 0.1, emboss = args.emboss, colour = args.cover_colour}, nodes={
                 {n=G.UIT.O, config={draw_layer = 1, object = DynaText({scale = args.scale, string = args.text, maxw = args.maxw, colours = {args.colour},float = true, shadow = true, silent = not args.noisy, args.scale, pop_in = 0, pop_in_rate = 6, rotate = args.rotate or nil})}},
-              }}, 
+              }},
             config = args.uibox_config
           }
           args.AT.attention_text = true
@@ -265,7 +365,7 @@ function Brainstorm.attention_text(args)
             Particles(args.pos.x,args.pos.y,0,0,{
               timer_type = 'TOTAL',
               timer = 5,
-              scale = 2.4*(args.backdrop_scale or 1), 
+              scale = 2.4*(args.backdrop_scale or 1),
               lifespan = 5,
               speed = 0,
               attach = args.AT,
