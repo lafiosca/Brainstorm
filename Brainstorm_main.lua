@@ -3,6 +3,7 @@ local nativefs = require("nativefs")
 Brainstorm.INITIALIZED = true
 Brainstorm.VER = "Brainstorm v1.1.0-alpha"
 
+
 function Brainstorm.update(dt)
 	if Brainstorm.AUTOREROLL.autoRerollActive then
 		Brainstorm.AUTOREROLL.autoRerollFrames = (Brainstorm.AUTOREROLL.autoRerollFrames or 0)

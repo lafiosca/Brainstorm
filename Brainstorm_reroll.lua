@@ -3,6 +3,39 @@ local nativefs = require("nativefs")
 
 Brainstorm.AUTOREROLL = {}
 
+-- ---------------------------------------------------------------------------
+-- Native C library (optional, macOS dylib for fast seed searching)
+-- Falls back to pure-Lua implementation if unavailable.
+-- ---------------------------------------------------------------------------
+Brainstorm.native = nil
+Brainstorm.ffi = nil
+do
+    local ok, ffi = pcall(require, "ffi")
+    if ok and ffi then
+        ffi.cdef[[
+            const char *brainstorm_search(
+                const char *start_seed,
+                int         max_seeds,
+                const char *tag,
+                const char *pack_list,
+                int         souls,
+                const char *voucher,
+                const char *legendary,
+                bool        inst_observatory,
+                const char *spectral_card
+            );
+        ]]
+        local dylib_path = lovely.mod_dir .. "/Brainstorm/brainstorm.dylib"
+        if nativefs.getInfo(dylib_path) then
+            local lib_ok, lib = pcall(ffi.load, dylib_path)
+            if lib_ok and lib then
+                Brainstorm.native = lib
+                Brainstorm.ffi = ffi
+            end
+        end
+    end
+end
+
 G.FUNCS.change_search_tag = function(x)
 	Brainstorm.SETTINGS.autoreroll.searchTagID = x.to_key
 	Brainstorm.SETTINGS.autoreroll.searchTag = Brainstorm.SearchTagList[x.to_val]
@@ -35,6 +68,12 @@ end
 G.FUNCS.change_search_legendary = function(x)
 	Brainstorm.SETTINGS.autoreroll.searchLegendaryID = x.to_key
 	Brainstorm.SETTINGS.autoreroll.searchLegendary = Brainstorm.SearchLegendaryList[x.to_val]
+	nativefs.write(lovely.mod_dir .. "/Brainstorm/settings.lua", STR_PACK(Brainstorm.SETTINGS))
+end
+
+G.FUNCS.change_search_spectral_card = function(x)
+	Brainstorm.SETTINGS.autoreroll.searchSpectralCardID = x.to_key
+	Brainstorm.SETTINGS.autoreroll.searchSpectralCard = Brainstorm.SearchSpectralCardList[x.to_val]
 	nativefs.write(lovely.mod_dir .. "/Brainstorm/settings.lua", STR_PACK(Brainstorm.SETTINGS))
 end
 
@@ -108,11 +147,11 @@ function Brainstorm.predict_voucher(seed, ante, used_vouchers)
 
 	local pool = Brainstorm.build_voucher_pool(used_vouchers)
 	local _, key = pseudorandom_element(pool, pseed)
-	local it = 1
+	local resample = 1
 	while pool[key] == 'UNAVAILABLE' do
-		it = it + 1
-		-- resample uses the stateless predict path as before
-		_, key = pseudorandom_element(pool, Brainstorm.pseudoseed('Voucher_resample' .. it, seed))
+		-- Immolate resample key: "Voucher" + ante + "_resample" + (resample+1) + seed
+		_, key = pseudorandom_element(pool, Brainstorm.pseudoseed('Voucher' .. ante .. '_resample' .. (resample + 1), seed))
+		resample = resample + 1
 	end
 	return pool[key]
 end
@@ -127,108 +166,147 @@ function Brainstorm.build_legendary_pool()
 	return pool
 end
 
--- Predict which legendary joker appears in the first shop slot for a given seed.
--- Pool key is 'Joker4' (type 'Joker' + rarity 4, no append for first shop slot).
+-- Predict which legendary joker appears for a given seed.
+-- Key is 'Joker4' + seed (no source or ante component, per Balatro >= 1.0.1).
+-- All 5 legendaries are always available so no resample needed.
 function Brainstorm.predict_legendary(seed)
 	local pool = Brainstorm.build_legendary_pool()
-	local _, key = pseudorandom_element(pool, Brainstorm.pseudoseed('Joker4', seed))
+	-- Use predict_seed path: pseudohash('Joker4' .. seed) -> advance -> combine with hashed_seed
+	local pseed = Brainstorm.pseudoseed('Joker4', seed)
+	local _, key = pseudorandom_element(pool, pseed)
 	return pool[key]
 end
 
 function Brainstorm.auto_reroll()
-	local rerollsThisFrame = 0
-	-- This part is meant to mimic how Balatro rerolls for Gold Stake
-	local extra_num = -0.561892350821
+	local s = Brainstorm.SETTINGS.autoreroll
 	local seed_found = nil
-	while not seed_found and rerollsThisFrame < Brainstorm.SETTINGS.autoreroll.seedsPerFrame do
-		rerollsThisFrame = rerollsThisFrame + 1
-		extra_num = extra_num + 0.561892350821
-		seed_found = random_string(
+
+	if Brainstorm.native then
+		-- ----------------------------------------------------------------
+		-- Fast path: delegate all filter work to the native C library.
+		-- Generate one random starting seed the same way the Lua path does
+		-- (using the mouse position / time entropy), then ask C to search
+		-- `seedsPerFrame` candidates starting from that seed.
+		-- ----------------------------------------------------------------
+		local start_seed = random_string(
 			8,
-			extra_num
-				+ G.CONTROLLER.cursor_hover.T.x * 0.33411983
+			G.CONTROLLER.cursor_hover.T.x * 0.33411983
 				+ G.CONTROLLER.cursor_hover.T.y * 0.874146
 				+ 0.412311010 * G.CONTROLLER.cursor_hover.time
 		)
-		Brainstorm.random_state = {
-			hashed_seed = pseudohash(seed_found),
-		}
-		-- Tag search
-		if Brainstorm.SETTINGS.autoreroll.searchTag ~= "" then
-			_tag = pseudorandom_element(G.P_CENTER_POOLS["Tag"], Brainstorm.pseudoseed("Tag1" .. seed_found)).key
-			if _tag ~= Brainstorm.SETTINGS.autoreroll.searchTag then
-				seed_found = nil
-			end
+
+		local tag_arg           = s.searchTag          or ""
+		local voucher_arg       = s.searchVoucher      or ""
+		local legendary_arg     = s.searchLegendary    or ""
+		local spectral_card_arg = s.searchSpectralCard or ""
+		local souls_arg         = s.searchForSoul      or 0
+		local inst_obs          = s.instObservatory and true or false
+
+		-- Build comma-separated pack list for C
+		local pack_arg = ""
+		if s.searchPack and #s.searchPack > 0 then
+			pack_arg = table.concat(s.searchPack, ",")
 		end
-		-- Soul search
-		if seed_found and Brainstorm.SETTINGS.autoreroll.searchForSoul then
-			-- Check if arcana pack from skip has The Soul
-			for i = 1, Brainstorm.SETTINGS.autoreroll.searchForSoul do
-				local soul_found = false
-				for i = 1, 5 do
-					if pseudorandom(Brainstorm.pseudoseed("soul_Tarot1" .. seed_found)) > 0.997 then
-						soul_found = true
+
+		local result = Brainstorm.native.brainstorm_search(
+			start_seed,
+			s.seedsPerFrame or 500,
+			tag_arg,
+			pack_arg,
+			souls_arg,
+			voucher_arg,
+			legendary_arg,
+			inst_obs,
+			spectral_card_arg
+		)
+		-- FFI returns a cdata const char*; convert to Lua string
+		result = result ~= nil and Brainstorm.ffi.string(result) or ""
+		if result ~= "" then
+			seed_found = result
+		end
+	else
+		-- ----------------------------------------------------------------
+		-- Pure-Lua fallback (slower, used when dylib is unavailable)
+		-- ----------------------------------------------------------------
+		local rerollsThisFrame = 0
+		local extra_num = -0.561892350821
+		while not seed_found and rerollsThisFrame < (s.seedsPerFrame or 500) do
+			rerollsThisFrame = rerollsThisFrame + 1
+			extra_num = extra_num + 0.561892350821
+			seed_found = random_string(
+				8,
+				extra_num
+					+ G.CONTROLLER.cursor_hover.T.x * 0.33411983
+					+ G.CONTROLLER.cursor_hover.T.y * 0.874146
+					+ 0.412311010 * G.CONTROLLER.cursor_hover.time
+			)
+			Brainstorm.random_state = {
+				hashed_seed = pseudohash(seed_found),
+			}
+			-- Tag search
+			if s.searchTag ~= "" then
+				local _tag = pseudorandom_element(G.P_CENTER_POOLS["Tag"], Brainstorm.pseudoseed("Tag1" .. seed_found)).key
+				if _tag ~= s.searchTag then
+					seed_found = nil
+				end
+			end
+			-- Soul search
+			if seed_found and s.searchForSoul then
+				for i = 1, s.searchForSoul do
+					local soul_found = false
+					for j = 1, 5 do
+						if pseudorandom(Brainstorm.pseudoseed("soul_Tarot1" .. seed_found)) > 0.997 then
+							soul_found = true
+						end
+					end
+					if not soul_found then
+						seed_found = nil
+						break
 					end
 				end
-				if not soul_found then
-					seed_found = nil
-					break
+			end
+			-- Pack search
+			if seed_found and s.searchPack and #s.searchPack > 0 then
+				local cume, it, center = 0, 0, nil
+				for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
+					if (not _type or _type == v.kind) then cume = cume + (v.weight or 1) end
 				end
-			end
-		end
-		-- Pack search
-		if seed_found and Brainstorm.SETTINGS.autoreroll.searchPack and #Brainstorm.SETTINGS.autoreroll.searchPack > 0 then
-		    local cume, it, center = 0, 0, nil
-			for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
-				if (not _type or _type == v.kind) then cume = cume + (v.weight or 1 ) end
-			end
-			local poll = pseudorandom(Brainstorm.pseudoseed("shop_pack1"..seed_found))*cume
-			for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
-				if not _type or _type == v.kind then it = it + (v.weight or 1) end
-				if it >= poll and it - (v.weight or 1) <= poll then center = v
-break end
-			end
-			local pack_found = false
-			for i = 1, #Brainstorm.SETTINGS.autoreroll.searchPack do
-				if Brainstorm.SETTINGS.autoreroll.searchPack[i] == center.key then
-					pack_found = true
-					break
+				local poll = pseudorandom(Brainstorm.pseudoseed("shop_pack1" .. seed_found)) * cume
+				for k, v in ipairs(G.P_CENTER_POOLS['Booster']) do
+					if not _type or _type == v.kind then it = it + (v.weight or 1) end
+					if it >= poll and it - (v.weight or 1) <= poll then center = v; break end
 				end
+				local pack_found = false
+				for i = 1, #s.searchPack do
+					if s.searchPack[i] == center.key then pack_found = true; break end
+				end
+				if not pack_found then seed_found = nil end
 			end
-			if not pack_found then
-				seed_found = nil
+			-- Voucher search (ante 1)
+			if seed_found and s.searchVoucher ~= "" then
+				local voucher = Brainstorm.predict_voucher(seed_found, 1)
+				if voucher ~= s.searchVoucher then seed_found = nil end
 			end
-		end
-		-- Voucher search (ante 1)
-		if seed_found and Brainstorm.SETTINGS.autoreroll.searchVoucher ~= "" then
-			local voucher = Brainstorm.predict_voucher(seed_found, 1)
-			if voucher ~= Brainstorm.SETTINGS.autoreroll.searchVoucher then
-				seed_found = nil
+			-- Legendary joker search
+			if seed_found and s.searchLegendary ~= "" then
+				local legendary = Brainstorm.predict_legendary(seed_found)
+				if legendary ~= s.searchLegendary then seed_found = nil end
 			end
-		end
-		-- Legendary joker search (ante 1 first shop slot)
-		if seed_found and Brainstorm.SETTINGS.autoreroll.searchLegendary ~= "" then
-			local legendary = Brainstorm.predict_legendary(seed_found)
-			if legendary ~= Brainstorm.SETTINGS.autoreroll.searchLegendary then
-				seed_found = nil
-			end
-		end
-		-- Instant Observatory: ante-1 voucher is Telescope, ante-2 voucher is Observatory
-		if seed_found and Brainstorm.SETTINGS.autoreroll.instObservatory then
-			local ante1_voucher = Brainstorm.predict_voucher(seed_found, 1)
-			if ante1_voucher ~= 'v_telescope' then
-				seed_found = nil
-			else
-				-- Simulate having bought Telescope, then check ante-2 voucher
-				local ante2_voucher = Brainstorm.predict_voucher(seed_found, 2, {v_telescope = true})
-				if ante2_voucher ~= 'v_observatory' then
+			-- Instant Observatory: ante-1 voucher is Telescope, ante-2 voucher is Observatory
+			if seed_found and s.instObservatory then
+				local ante1_voucher = Brainstorm.predict_voucher(seed_found, 1)
+				if ante1_voucher ~= 'v_telescope' then
 					seed_found = nil
+				else
+					local ante2_voucher = Brainstorm.predict_voucher(seed_found, 2, {v_telescope = true})
+					if ante2_voucher ~= 'v_observatory' then seed_found = nil end
 				end
 			end
 		end
 	end
+
 	if seed_found then
-		_stake = G.GAME.stake
+		local _stake = G.GAME.stake
 		G:delete_run()
 		G:start_run({
 			stake = _stake,

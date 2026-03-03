@@ -77,6 +77,30 @@ Brainstorm.SearchLegendaryList = {
 	["Perkeo"] = "j_perkeo",
 }
 
+-- Spectral card search list: maps display label -> internal key ("" = none)
+-- Searches for a specific card in the first mega spectral pack (4 cards shown, choose 2)
+Brainstorm.SearchSpectralCardList = {
+	["None"]        = "",
+	["Familiar"]    = "c_familiar",
+	["Grim"]        = "c_grim",
+	["Incantation"] = "c_incantation",
+	["Talisman"]    = "c_talisman",
+	["Aura"]        = "c_aura",
+	["Wraith"]      = "c_wraith",
+	["Sigil"]       = "c_sigil",
+	["Ouija"]       = "c_ouija",
+	["Ectoplasm"]   = "c_ectoplasm",
+	["Immolate"]    = "c_immolate",
+	["Ankh"]        = "c_ankh",
+	["Deja Vu"]     = "c_deja_vu",
+	["Hex"]         = "c_hex",
+	["Trance"]      = "c_trance",
+	["Medium"]      = "c_medium",
+	["Cryptid"]     = "c_cryptid",
+	["The Soul"]    = "c_soul",
+	["Black Hole"]  = "c_black_hole",
+}
+
 Brainstorm.seedsPerFrame = {
     ["500"] = 500,
     ["750"] = 750,
@@ -87,6 +111,7 @@ local searchTagKeys = {"None", "Charm Tag", "Double Tag", "Uncommon Tag", "Rare 
 local searchPackKeys = {"None", "Arcana", "Celestial", "Standard", "Buffoon", "Spectral", "Normal Arcana", "Jumbo Arcana", "Mega Arcana", "Normal Celestial", "Jumbo Celestial", "Mega Celestial", "Normal Standard", "Jumbo Standard", "Mega Standard", "Normal Buffoon", "Jumbo Buffoon", "Mega Buffoon", "Normal Spectral", "Jumbo Spectral", "Mega Spectral"}
 local searchVoucherKeys = {"None", "Overstock", "Clearance Sale", "Hone", "Reroll Surplus", "Crystal Ball", "Telescope", "Grabber", "Wasteful", "Tarot Merchant", "Planet Merchant", "Seed Money", "Blank", "Magic Trick", "Hieroglyph", "Director's Cut", "Paint Brush"}
 local searchLegendaryKeys = {"None", "Caino", "Triboulet", "Yorick", "Chicot", "Perkeo"}
+local searchSpectralCardKeys = {"None", "Familiar", "Grim", "Incantation", "Talisman", "Aura", "Wraith", "Sigil", "Ouija", "Ectoplasm", "Immolate", "Ankh", "Deja Vu", "Hex", "Trance", "Medium", "Cryptid", "The Soul", "Black Hole"}
 local seedsPerFrame = {"500", "750", "1000"}
 
 Brainstorm.G_FUNCS_options_ref = G.FUNCS.options
@@ -107,6 +132,13 @@ function create_tabs(args)
 						colour = G.C.CLEAR,
 					},
 					nodes = {
+						{n=G.UIT.R, config={align="cm"}, nodes={
+							{n=G.UIT.T, config={
+								text = Brainstorm.native and "Native search: enabled" or "Native search: unavailable (Lua fallback)",
+								scale = 0.35,
+								colour = Brainstorm.native and G.C.GREEN or G.C.RED,
+							}},
+						}},
 						create_toggle({
 							label = "Debug Mode",
 							ref_table = Brainstorm.SETTINGS,
@@ -155,6 +187,14 @@ function create_tabs(args)
 							options = searchLegendaryKeys,
 							opt_callback = "change_search_legendary",
 							current_option = Brainstorm.SETTINGS.autoreroll.searchLegendaryID or 1,
+						}),
+						create_option_cycle({
+							label = "Spectral Pack: Search Card (Mega)",
+							scale = 0.8,
+							w = 4,
+							options = searchSpectralCardKeys,
+							opt_callback = "change_search_spectral_card",
+							current_option = Brainstorm.SETTINGS.autoreroll.searchSpectralCardID or 1,
 						}),
 						create_toggle({
 							label = "Instant Observatory (Telescope A1 + Observatory A2)",
