@@ -5,7 +5,17 @@ Brainstorm.AUTOREROLL = {}
 
 local saveKeys = { "1", "2", "3", "4", "5" }
 
+-- Track ctrl state ourselves to handle OS-level remappings (e.g. caps lock -> ctrl on macOS)
+-- that may not be reflected by love.keyboard.isDown
+Brainstorm.ctrlDown = false
+
+local function isCtrl(key)
+	return key == "lctrl" or key == "rctrl"
+end
+
 function Brainstorm.key_press_update(key)
+	if isCtrl(key) then Brainstorm.ctrlDown = true end
+
 	-- Brainstorm Key Handler
 	for i, k in ipairs(saveKeys) do
 		--  SaveState
@@ -29,10 +39,14 @@ function Brainstorm.key_press_update(key)
 		end
   end
 	--  FastReroll
-	if key == Brainstorm.SETTINGS.keybinds.rerollSeed and love.keyboard.isDown("lctrl") then
+	if key == Brainstorm.SETTINGS.keybinds.rerollSeed and Brainstorm.ctrlDown then
 		FastReroll()
 	end
-	if key == Brainstorm.SETTINGS.keybinds.autoReroll and love.keyboard.isDown("lctrl") then
+	if key == Brainstorm.SETTINGS.keybinds.autoReroll and Brainstorm.ctrlDown then
 		Brainstorm.AUTOREROLL.autoRerollActive = not Brainstorm.AUTOREROLL.autoRerollActive
 	end
+end
+
+function Brainstorm.key_release_update(key)
+	if isCtrl(key) then Brainstorm.ctrlDown = false end
 end
